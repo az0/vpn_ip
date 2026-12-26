@@ -213,25 +213,28 @@ class Allowlist:
                     continue
                 self.ip_allowlist.add(line)
         self.hostname_allowlist = set()
-        self._load_hostnames(ALLOWLIST_HOSTNAME_IP_FN, resolve=True)
-        self._load_hostnames(ALLOWLIST_HOSTNAME_ONLY_FN, resolve=False)
+        self.allowed_domains = set()
+        self._load_hostnames(ALLOWLIST_HOSTNAME_IP_FN)
+        self._load_hostnames(ALLOWLIST_HOSTNAME_ONLY_FN)
+        self.domain_checker = AdguardPatternChecker(
+            [f'||{domain}^' for domain in self.allowed_domains])
 
-    def _load_hostnames(self, filename, resolve):
+    def _load_hostnames(self, filename):
         with open(filename, 'r', encoding='utf-8') as f:
             for line in f:
-                hostname = clean_line(line)
-                if not hostname or len(hostname) <= 5:
+                hostname = clean_line(line).lower()
+                if not hostname:
                     continue
-                self.hostname_allowlist.add(hostname)
-                if resolve:
-                    # Skip IP resolution for allowlist loading to avoid dependencies
-                    # IPs will be resolved when needed in the main processing
-                    pass
+                if hostname.startswith('||') and hostname.endswith('^'):
+                    self.allowed_domains.add(hostname[2:-1])
+                else:
+                    self.hostname_allowlist.add(hostname)
 
     def check_hostname_in_allowlist(self, hostname: str) -> bool:
         """Return True if hostname is in allowlist"""
         assert isinstance(hostname, str)
-        return hostname in self.hostname_allowlist
+        hostname = hostname.lower().rstrip('.')
+        return hostname in self.hostname_allowlist or self.domain_checker.check_fqdn(hostname)
 
     def check_ip_in_ranges(self, ip: str) -> bool:
         """Return True if IP is in allowlist
@@ -314,6 +317,10 @@ class TestCommon(unittest.TestCase):
         """Test Allowlist class"""
         allowlist = Allowlist([])
         self.assertEqual(allowlist.check_hostname_in_allowlist('shop.proton.me'), True)
+        self.assertTrue(allowlist.check_hostname_in_allowlist('SHOP.Proton.me.'))
+        self.assertFalse(allowlist.check_hostname_in_allowlist('vpn.shop.proton.me'))
+        self.assertTrue(allowlist.check_hostname_in_allowlist('cdn.nordpass.com'))
+        self.assertFalse(allowlist.check_hostname_in_allowlist('notnordpass.com'))
         self.assertEqual(allowlist.check_hostname_in_allowlist('protonvpn.com'), False)
         self.assertEqual(allowlist.check_hostname_in_allowlist(''), False)
         self.assertEqual(allowlist.check_ip_in_ranges('1.1.1.1'), True)

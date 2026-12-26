@@ -6,7 +6,7 @@
 # The IP addresses of hostnames here will not be resolved
 # for matching purposes.
 #
-# FIXME later: allow Adguard patterns
+# Plain hostnames match exactly. ||example.org^ also allows all subdomains.
 #
 # See ./common.py for explaination of the multiple allowlists.
 ||amplitude.com^

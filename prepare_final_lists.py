@@ -148,6 +148,33 @@ class TestPrepareFinalLists(unittest.TestCase):
         self.assertEqual(ret_hosts, set(['example.com', 'example.org', 'cloudflare.host']))
         self.assertEqual(ret_ip_to_root_domains, {'9.8.7.6': {'example.com'}, '5.6.7.8': {'example.org'}})
 
+    def test_allowlisted_hostnames(self):
+        """Filter both input lists before lookup, including domain allowlist rules."""
+        cache = {'vpn.proton.me': {'ips': ['9.8.7.6'], 'error': None}}
+        hosts, ips = resolve_and_filter_hostnames(
+            ['mail.proton.me', 'cdn.nordpass.com'], ['drive.proton.me', 'vpn.proton.me'],
+            self.allowlist, resolver_cache=cache)
+        self.assertEqual(hosts, {'vpn.proton.me'})
+        self.assertEqual(ips, {'9.8.7.6': {'proton.me'}})
+        self.assertEqual(set(cache), hosts)
+        self.assertEqual(resolve_and_filter_hostnames(
+            [], ['drive.proton.me'], self.allowlist), (set(), {}))
+
+    def test_adguard_allowlist(self):
+        rules = build_adguard_rules(
+            {'vpn.proton.me', 'api.example.org'},
+            ['||proton.me^', '||cdn.nordpass.com^', '||nordpass.com^', '||com^'],
+            self.allowlist)
+        self.assertIn('||proton.me^', rules)
+        self.assertIn('@@|mail.proton.me|', rules)
+        self.assertNotIn('@@||mail.proton.me^', rules)
+        self.assertNotIn('@@|github.io|', rules)
+        self.assertIn('@@||nordpass.com^', rules)
+        self.assertNotIn('||cdn.nordpass.com^', rules)
+        self.assertNotIn('||nordpass.com^', rules)
+        self.assertNotIn('vpn.proton.me', rules)
+        self.assertIn('api.example.org', rules)
+
     def test_resolve_hosts_real(self):
         """Test resolve_hosts() with real hostnames"""
         (ret_hosts, ret_ip_to_root_domains) = resolve_hosts(TEST_HOSTNAMES_VALID,
@@ -453,6 +480,20 @@ def fqdns_not_matching_pattern(fqdns, pattern_checker):
     return ret
 
 
+def build_adguard_rules(valid_fqdns, patterns, allowlist):
+    """Add exceptions only where a broader block rule would override the allowlist."""
+    patterns = [rule for rule in patterns
+                if not (rule.startswith('||') and rule.endswith('^')
+                        and allowlist.domain_checker.check_fqdn(rule[2:-1]))]
+    checker = AdguardPatternChecker(patterns)
+    exceptions = [f'@@|{host}|' for host in allowlist.hostname_allowlist
+                  if checker.check_fqdn(host)]
+    exceptions.extend(f'@@||{domain}^' for domain in allowlist.allowed_domains
+                      if checker.check_fqdn(domain))
+    return (sort_fqdns(patterns) + sort_fqdns(exceptions)
+            + fqdns_not_matching_pattern(valid_fqdns, checker))
+
+
 def canonicalize_hostnames(hostnames):
     """Simplify list of hostnames using ALIAS_MAP"""
     canonical = set()
@@ -489,7 +530,12 @@ def resolve_and_filter_hostnames(hostname_only_list: list, hostname_ip_list: lis
         - ip_to_root_domains: Dict mapping IPs to root domains, only from hostname_ip_list
     """
     # Combine both input sets for single resolution call
-    combined_hostnames = list(set(hostname_only_list + hostname_ip_list))
+    hostname_ip_list = [host for host in hostname_ip_list
+                        if not allowlist.check_hostname_in_allowlist(host)]
+    combined_hostnames = list(set(hostname_ip_list) | {
+        host for host in hostname_only_list if not allowlist.check_hostname_in_allowlist(host)})
+    if not combined_hostnames:
+        return set(), {}
 
     # Track which FQDNs came from hostname_ip_list for filtering
     # Convert to root domains for proper comparison
@@ -692,10 +738,7 @@ def main():
     print('Writing outputs...', flush=True)
     write_ips(ip_to_root_domains, ips_only)
 
-    pattern_checker = AdguardPatternChecker(all_patterns)
-    fqdns_not_matching = fqdns_not_matching_pattern(valid_fqdns, pattern_checker)
-    # Write patterns first, then non-matching FQDNs to Adguard file
-    adguard_combined_list = sort_fqdns(all_patterns) + sort_fqdns(fqdns_not_matching)
+    adguard_combined_list = build_adguard_rules(valid_fqdns, all_patterns, allowlist)
     write_addresses_to_file(ADGUARD_OUTPUT_FN, adguard_combined_list, units='Adguard entries', write_timestamp=True)
     # Write all valid FQDNs to the final hostname file
     write_addresses_to_file(FINAL_HOSTNAME_FN, sort_fqdns(valid_fqdns), units='hostnames', write_timestamp=True)
