@@ -6,13 +6,13 @@ Get addresses via web service APIs and store in text files.
 The configuration file is a JSON file.
 """
 
+import ipaddress
 import json
 import os
-import sys
 from urllib.parse import urlparse
 
 import requests
-from common import read_hostnames_from_file, sort_fqdns, write_addresses_to_file
+from common import clean_line, read_hostnames_from_file, sort_fqdns, warn, write_addresses_to_file
 
 HOSTNAME_IP_ROOT = 'data/input/hostname_ip/'
 IP_ROOT = 'data/input/ip/'
@@ -26,16 +26,15 @@ def collect_hostnames_and_ips(url, hostname_key, ip_key):
     assert isinstance(ip_key, (list, tuple))
     print(f'reading {url}')
     response = requests.get(url, timeout=30)
-    if response.status_code == 200:
-        data = response.json()
-        hostnames = []
-        ips = set()
-        process_json(data, hostnames, ips, hostname_key, ip_key)
-        return hostnames, ips
-    else:
-        print(f"Failed to retrieve data from {url} with status code {response.status_code}")
-        print(f"Response text: {response.text}")
-        return (None, None)
+    response.raise_for_status()
+    hostnames = []
+    ips = set()
+    process_json(response.json(), hostnames, ips, hostname_key, ip_key)
+    hostnames = {h for h in hostnames if h and '.' in h and not any(c.isspace() for c in h)}
+    ips = {str(ipaddress.ip_address(ip)) for ip in ips if ip}
+    if not hostnames and not ips:
+        raise ValueError("No addresses in API response")
+    return hostnames, ips
 
 
 def extract_hostname(address_source):
@@ -90,60 +89,52 @@ def process_service(service_code, service):
     all_ips = set()
     brand = service.get('brand', None)
 
+    failures = 0
     for url in service['urls']:
         try:
             new_hostnames, new_ips = collect_hostnames_and_ips(
                 url, service['hostname_key'], service['ip_key'])
-        except requests.exceptions.RequestException as exc:
-            print(f"Failed to retrieve data from {url}: {exc}")
+        except (requests.RequestException, ValueError, TypeError) as exc:
+            print(f"{service_code} could not use {url}. {exc}")
+            failures += 1
             continue
-        if new_hostnames:
-            all_hostnames.update(new_hostnames)
-        if new_ips:
-            all_ips.update(new_ips)
+        all_hostnames.update(new_hostnames)
+        all_ips.update(new_ips)
 
+    if failures:
+        warn(f"{service_code} could not refresh {failures} of {len(service['urls'])} endpoints. "
+             "Keeping prior entries.")
+    if not all_hostnames and not all_ips:
+        return False
     print(f'read {len(all_hostnames)} hostnames and {len(all_ips)} IPs from API')
+    if all_hostnames:
+        if os.path.exists(hostname_fn):
+            old_hostnames, old_patterns = read_hostnames_from_file(hostname_fn)
+            assert not old_patterns
+            all_hostnames.update(old_hostnames)
+        write_addresses_to_file(hostname_fn, sort_fqdns(list(all_hostnames)))
 
-    print(f'hostname_fn={hostname_fn}')
-    if os.path.exists(hostname_fn):
-        (old_hostnames, old_patterns) = read_hostnames_from_file(hostname_fn)
-        assert len(old_patterns) == 0
-        old_hostnames = [
-            hostname for hostname in old_hostnames if hostname not in all_hostnames]
-        print(f'remembered {len(old_hostnames)} hostnames from {hostname_fn}')
-        all_hostnames.update(old_hostnames)
-
-    write_addresses_to_file(hostname_fn, sort_fqdns(list(all_hostnames)))
-    # FIXME later: sort IPs like prepare_final_lists.write_ips()
-    write_addresses_to_file(ip_fn, sorted(all_ips), units="IP addresses", brand=brand)
+    if all_ips:
+        # Some services split their inventory across endpoints. A partial
+        # response cannot establish which previously listed IPs disappeared.
+        if failures and os.path.exists(ip_fn):
+            with open(ip_fn, encoding='utf-8') as file:
+                all_ips.update(ip for line in file if (ip := clean_line(line)))
+        write_addresses_to_file(ip_fn, sorted(all_ips), units="IP addresses", brand=brand)
+    elif service['ip_key'] and not failures:
+        warn(f"{service_code} returned no IPs. Keeping previous IP list.")
+    return True
 
 
 def go():
-    """Main entry point"""
-
+    """Keep working services even when other providers are unavailable."""
     with open(JSON_CONFIG_FN, encoding='utf-8') as file:
         services = json.load(file)
-
-    failed_services = []
-    success_count = 0
-    for key in services.keys():
-        try:
-            process_service(key, services[key])
-        except requests.exceptions.ConnectionError as e:
-            print(f"exception processing service {key}: {e}")
-            failed_services.append(key)
-        except Exception as e:
-            print(f"exception processing service {key}: {e}")
-            failed_services.append(key)
-        else:
-            success_count += 1
-
-    print(f"{success_count} services processed successfully")
-    if failed_services:
-        print(f"{len(failed_services)} services failed: {failed_services}")
-        sys.exit(1)
-
-    print(f"{sys.argv[0]} is done")
+    successes = sum(process_service(name, service) for name, service in services.items())
+    print(f"{successes} of {len(services)} API services returned data")
+    if not successes:
+        raise SystemExit("All API services failed")
 
 
-go()
+if __name__ == '__main__':
+    go()

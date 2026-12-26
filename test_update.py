@@ -1,0 +1,147 @@
+"""Offline tests for feed failures, staged replacements, and the publication guard."""
+
+from contextlib import chdir
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import requests
+
+from common import warn
+import get_addresses_via_api as api
+import get_cisco_umbrella
+import get_pia
+import update
+
+
+class TestUpdate(unittest.TestCase):
+    def setUp(self):
+        # Expected test failures should not create Actions annotations.
+        self.enterContext(patch.dict(os.environ, GITHUB_ACTIONS=''))
+        root = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(chdir(root))
+        for directory in ('input/ip', 'input/hostname_ip', 'output', 'cache'):
+            (update.DATA / directory).mkdir(parents=True)
+        self.pia = update.DATA / 'input/ip/pia.txt'
+        self.pia.write_text('1.2.3.4\n', encoding='utf-8')
+        self.hosts = update.OUTPUT / 'hostname.txt'
+        self.hosts.write_text('# old\nold.example.org\n', encoding='utf-8')
+
+    @patch.dict(os.environ, GITHUB_ACTIONS='true')
+    @patch('builtins.print')
+    def test_warning_annotation(self, log):
+        warn('50%\n::error::example')
+        log.assert_called_once_with('::warning::50%25%0A::error::example')
+
+    @patch('requests.get')
+    def test_bad_reference(self, get):
+        for content in (b'', b'<html>error</html>', b'# header only\n'):
+            get.return_value.content = content
+            self.assertEqual(update.fetch_reference('hostname.txt', Path('.')), self.hosts)
+        get.side_effect = requests.Timeout()
+        self.assertEqual(update.fetch_reference('hostname.txt', Path('.')), self.hosts)
+        self.assertEqual(self.hosts.read_text(), '# old\nold.example.org\n')
+
+    @patch('requests.get')
+    def test_api_outage_and_partial_recovery(self, get):
+        old = update.DATA / 'input/ip/service_api.txt'
+        old.write_text('1.2.3.4\n')
+        service = {'urls': ['one', 'two'], 'ip_key': ['ip'], 'hostname_key': []}
+        get.return_value.json.side_effect = [[], {}, requests.Timeout(), [{'ip': '1.2.3.5'}]]
+        self.assertFalse(api.process_service('service', service))
+        self.assertEqual(old.read_text(), '1.2.3.4\n')
+        self.assertTrue(api.process_service('service', service))
+        self.assertEqual(old.read_text().splitlines()[-2:], ['1.2.3.4', '1.2.3.5'])
+
+    @patch('requests.get')
+    def test_pia_rejects_empty_or_invalid_data(self, get):
+        for body in ('ip,country,time\n', 'header\ninvalid,USA,now'):
+            get.return_value.text = body
+            with self.assertRaises(ValueError):
+                get_pia.fetch_pia_servers()
+        self.assertEqual(self.pia.read_text(), '1.2.3.4\n')
+
+    @patch('requests.get')
+    def test_failed_umbrella_refresh_preserves_cache(self, get):
+        cache = Path('top-1m-cisco-umbrella.zip')
+        cache.write_bytes(b'previous')
+        get.return_value.content = b'not a zip'
+        with patch.dict(os.environ, XDG_CACHE_HOME='.'):
+            with self.assertRaises(zipfile.BadZipFile):
+                get_cisco_umbrella.get_cisco_umbrella(force_refresh=True)
+        get.assert_called_once()
+        self.assertEqual(cache.read_bytes(), b'previous')
+
+    def test_collector_exit_and_unchanged_data(self):
+        script = Path('source.py')
+        write = "from pathlib import Path\nPath('data/input/ip/pia.txt').write_text('1.2.3.5\\n')\n"
+        script.write_text(write + 'raise SystemExit(1)\n')
+        self.assertFalse(update.collect(script.name, self.hosts))
+        self.assertEqual(self.pia.read_text(), '1.2.3.4\n')
+        script.write_text(write)
+        self.assertTrue(update.collect(script.name, self.hosts))
+        self.assertEqual(self.pia.read_text(), '1.2.3.5\n')
+        self.assertTrue(update.collect(script.name, self.hosts))
+
+    def test_reject_partial_collector_output(self):
+        self.pia.write_text('1.2.3.4\n1.2.3.5\n')
+        script = Path('source.py')
+        script.write_text("from pathlib import Path\n"
+                          "Path('data/input/ip/new.txt').write_text('1.2.3.6\\n')\n"
+                          "Path('data/input/ip/pia.txt').write_text('1.2.3.5\\n')\n")
+        self.assertFalse(update.collect(script.name, self.hosts))
+        self.assertEqual(self.pia.read_text(), '1.2.3.4\n1.2.3.5\n')
+        self.assertFalse((self.pia.parent / 'new.txt').exists())
+
+    @patch.dict(os.environ, GITHUB_ACTIONS='true')
+    @patch('update.fetch_reference')
+    @patch('update.collect')
+    @patch('update.build_lists')
+    def test_actions_requires_one_working_collector(self, build, collect, fetch):
+        fetch.return_value = self.hosts
+        collect.return_value = False
+        with self.assertRaises(SystemExit):
+            update.run_update(Path('.'))
+        collect.assert_called_with('get_cisco_umbrella.py', self.hosts, '--refresh')
+        collect.side_effect = [True] + [False] * (len(update.COLLECTORS) - 1)
+        update.run_update(Path('.'))
+        collect.assert_called_with('get_cisco_umbrella.py', self.hosts)
+        build.assert_not_called()
+
+    @patch('subprocess.run')
+    def test_validate_all_lists_before_replacing_any(self, run):
+        old = {name: update.OUTPUT / name for name in update.FALLBACK_COUNTS}
+        for path in old.values():
+            path.write_text('# header\na\nb\nc\nd\n')
+        cache = update.DATA / 'cache/ip_cache.json.lzma'
+        cache.write_bytes(b'old')
+
+        def generate(command, cwd, check):
+            (cwd / update.OUTPUT).mkdir()
+            for name in old:
+                (cwd / update.OUTPUT / name).write_text('# header\nx\ny\nz\n')
+            (cwd / cache).parent.mkdir()
+            (cwd / cache).write_bytes(b'new')
+            if shrink:
+                (cwd / update.OUTPUT / 'adguard.txt').write_text('# header\n\nx\ny\n')
+
+        run.side_effect = generate
+        shrink = True
+        with self.assertRaisesRegex(ValueError, 'adguard.txt dropped from 4 to 2'):
+            update.build_lists(old)
+        for path in old.values():
+            self.assertEqual(path.read_text(), '# header\na\nb\nc\nd\n')
+        self.assertEqual(cache.read_bytes(), b'old')
+        shrink = False
+        update.build_lists(old)
+        self.assertEqual(cache.read_bytes(), b'new')
+        self.assertTrue(all(update.entry_count(path) == 3 for path in old.values()))
+
+    @patch('subprocess.run', side_effect=subprocess.TimeoutExpired('source', 10))
+    def test_timeout(self, _run):
+        self.assertFalse(update.collect('source.py', self.hosts))
+        self.assertEqual(self.pia.read_text(), '1.2.3.4\n')

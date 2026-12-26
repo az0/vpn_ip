@@ -77,6 +77,18 @@ ALIAS_MAP = {
 }
 
 
+class TestLiveDNS(unittest.TestCase):
+    def test_resolve_hosts_real(self):
+        """Test resolve_hosts() with real hostnames"""
+        (ret_hosts, ret_ip_to_root_domains) = resolve_hosts(TEST_HOSTNAMES_VALID,
+                                                            min_resolved_host_count=2,
+                                                            allowlist=Allowlist([]),
+                                                            resolver_cache=None, update_cache=False)
+        self.assertEqual(len(ret_hosts), len(TEST_HOSTNAMES_VALID))
+        hostnames_with_ips = set([hostname for hostnames in ret_ip_to_root_domains.values() for hostname in hostnames])
+        self.assertEqual(hostnames_with_ips, set(TEST_HOSTNAMES_VALID))
+
+
 class TestPrepareFinalLists(unittest.TestCase):
     """Test prepare_final_lists module"""
 
@@ -174,16 +186,6 @@ class TestPrepareFinalLists(unittest.TestCase):
         self.assertNotIn('||nordpass.com^', rules)
         self.assertNotIn('vpn.proton.me', rules)
         self.assertIn('api.example.org', rules)
-
-    def test_resolve_hosts_real(self):
-        """Test resolve_hosts() with real hostnames"""
-        (ret_hosts, ret_ip_to_root_domains) = resolve_hosts(TEST_HOSTNAMES_VALID,
-                                                            min_resolved_host_count=2,
-                                                            allowlist=self.allowlist,
-                                                            resolver_cache=None, update_cache=False)
-        self.assertEqual(len(ret_hosts), len(TEST_HOSTNAMES_VALID))
-        hostnames_with_ips = set([hostname for hostnames in ret_ip_to_root_domains.values() for hostname in hostnames])
-        self.assertEqual(hostnames_with_ips, set(TEST_HOSTNAMES_VALID))
 
     def test_resolve_and_filter_hostnames_cached(self):
         """Test resolve_and_filter_hostnames() with cached data"""

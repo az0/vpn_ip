@@ -36,6 +36,24 @@ View and download the latest data files here. Use the Download URL for automatic
 | `adguard.txt` | [Download](http://az0-vpnip-public.oooninja.com/adguard.txt) |
 | `ip.txt` | [Download](http://az0-vpnip-public.oooninja.com/ip.txt) |
 
+## Scheduled updates
+
+`update.sh` stops if dependency installation or deterministic tests fail.
+Live DNS tests run separately and report warnings because network filters
+can change DNS answers. GitHub Actions updates the inputs only. The
+publication job also builds the three output lists.
+
+Each collector runs on a temporary copy of the inputs. A failed collector
+leaves its files intact and produces a warning. A successful check with no
+changes counts as a success. If all collectors fail, the update stops.
+
+An empty list or a drop of more than 25% in data lines rejects a collector's
+changes. The same check on any final list stops publication of the entire
+batch. The comparison uses the last published lists from R2, then local
+copies if downloads fail. On a clean checkout during an outage, the
+fallback counts in `update.py` provide a baseline. Review the counts and
+source changes before adjusting the threshold for an intentional reduction.
+
 ## Related
 
 * [X4BNet/lists_vpn](https://github.com/X4BNet/lists_vpn): IP addresses of VPN networks

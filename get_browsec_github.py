@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 import requests
 import tldextract
 
-from common import add_new_hostnames_to_file, read_hostnames_from_file
+from common import add_new_hostnames_to_file, read_hostnames_from_file, warn
 
 # Omit the revision after /raw/ so each update follows the current endpoints.
 URLS = [
@@ -62,7 +62,7 @@ def get_hostnames(urls):
             response.raise_for_status()
             hostnames.update(parse_endpoints(response.json()))
         except (requests.RequestException, ValueError) as exc:
-            print(f"Error fetching or processing {url}: {exc}")
+            warn(f"Error fetching or processing {url}: {exc}")
     if not hostnames:
         raise RuntimeError("No Browsec feeds returned valid hostnames")
     return hostnames

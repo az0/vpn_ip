@@ -34,6 +34,15 @@ import unittest
 from tqdm import tqdm
 
 
+def warn(message):
+    """Show nonfatal update failures in the log and GitHub Actions annotations."""
+    if os.getenv('GITHUB_ACTIONS'):
+        escaped = str(message).replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+        print(f'::warning::{escaped}')
+    else:
+        print(f'Warning: {message}')
+
+
 def setup_logging(verbose=False):
     """Configure logging with the specified verbosity level
 

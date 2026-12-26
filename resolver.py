@@ -43,6 +43,7 @@ import logging
 import random
 import time
 import unittest
+from unittest.mock import patch
 from typing import Dict, List, Optional
 
 # third-party import
@@ -281,6 +282,21 @@ def resolve_hostnames_sync(hostnames: List[str], max_concurrency: int,
     return results
 
 
+class TestResolverOffline(unittest.TestCase):
+    def test_empty_hostname_list(self):
+        """Test with empty hostname list"""
+        results = resolve_hostnames_sync([], 1)
+        self.assertEqual(results, {})
+
+    @patch.object(AsyncResolver, '_resolve_single_hostname')
+    def test_duplicate_hostnames(self, resolve):
+        """Only one query should be made for repeated names."""
+        resolve.return_value = {'ips': ['192.0.2.1'], 'error': None}
+        results = resolve_hostnames_sync(['example.com'] * 20, 1)
+        self.assertEqual(results, {'example.com': resolve.return_value})
+        resolve.assert_awaited_once()
+
+
 class TestResolver(unittest.TestCase):
     """Test DNS resolver functionality"""
 
@@ -377,18 +393,6 @@ class TestResolver(unittest.TestCase):
         self.assertIsNone(result['error'])
         self.assertEqual(len(result['ips']), 1)
         self.assertIn('192.168.0.1', result['ips'])
-
-    def test_empty_hostname_list(self):
-        """Test with empty hostname list"""
-        results = resolve_hostnames_sync([], 1)
-        self.assertEqual(results, {})
-
-    def test_duplicate_hostnames(self):
-        """Test handling of duplicate hostnames"""
-        hostnames = ['example.com'] * 20
-        results = resolve_hostnames_sync(hostnames, 1)
-        self.assertEqual(len(results), 1)
-        self.assertIn('example.com', results)
 
 
 if __name__ == '__main__':

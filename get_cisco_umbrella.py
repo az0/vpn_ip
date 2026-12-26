@@ -3,7 +3,11 @@
 Find hostnames from the Umbrella Popularity List that match a list of Adguard patterns
 """
 
+import argparse
+import io
 import os
+from pathlib import Path
+import tempfile
 import time
 import zipfile
 
@@ -23,27 +27,28 @@ OUTPUT_FN = 'data/input/hostname_only/cisco_umbrella.txt'
 MAX_ZIP_FILE_AGE_DAYS = 7
 
 
-def get_cisco_umbrella():
+def get_cisco_umbrella(force_refresh=False):
     """Download and extract the list"""
     tmpdir = os.getenv('XDG_CACHE_HOME', os.getenv('TMPDIR', '/tmp'))
-    fn = os.path.join(tmpdir, 'top-1m-cisco-umbrella.zip')
-    if os.path.isfile(fn) and (time.time() - os.path.getmtime(fn)) > (MAX_ZIP_FILE_AGE_DAYS * 24 * 60 * 60):
-        print(f'deleting old file {fn}')
-        os.remove(fn)
+    cache = Path(tmpdir) / 'top-1m-cisco-umbrella.zip'
+    refresh = (force_refresh or not cache.exists()
+               or time.time() - cache.stat().st_mtime > MAX_ZIP_FILE_AGE_DAYS * 86400)
+    if refresh:
+        url = 'https://s3-us-west-1.amazonaws.com/umbrella-static/top-1m.csv.zip'
+        print(f'downloading from {url} to {cache}')
+        response = requests.get(url, timeout=30)
+        response.raise_for_status()
 
-    if not os.path.isfile(fn):
-        url = 'http://s3-us-west-1.amazonaws.com/umbrella-static/top-1m.csv.zip'
-        print(f'downloading from {url} to {fn}')
-        r = requests.get(url, timeout=30)
-        r.raise_for_status()
-        with open(fn, 'wb') as file:
-            file.write(r.content)
-
-    with zipfile.ZipFile(fn, 'r') as zip_ref:
-        zip_ref.extractall(path=tmpdir, members=['top-1m.csv'])
-
-    with open(os.path.join(tmpdir, 'top-1m.csv'), 'r', encoding='utf-8') as file:
-        cisco_hostnames = [line.split(',')[1].strip() for line in file]
+    with zipfile.ZipFile(io.BytesIO(response.content) if refresh else cache) as archive:
+        with archive.open('top-1m.csv') as csv_file:
+            cisco_hostnames = [line.decode('utf-8').split(',')[1].strip() for line in csv_file]
+    if not cisco_hostnames or not all(cisco_hostnames):
+        raise ValueError("Empty Umbrella list or missing hostnames")
+    if refresh:
+        with tempfile.TemporaryDirectory(dir=tmpdir) as tmp:
+            path = Path(tmp) / cache.name
+            path.write_bytes(response.content)
+            path.replace(cache)
 
     print(f'read {len(cisco_hostnames):,} hostnames from top-1m.csv')
     return cisco_hostnames
@@ -92,8 +97,7 @@ def filter_umbrella_hostnames(cisco_hostnames):
 def analyze_overlap(cisco_hostnames):
     """Analyze overlap with final list"""
     if not os.path.exists(FINAL_HOSTNAME_FN):
-        print(f'ERROR: final list {FINAL_HOSTNAME_FN} does not exist.')
-        print('First, run prepare_final_lists.py or download the file.')
+        print('Skipping the overlap report because the previous hostname list is unavailable.')
         return
     final_hostnames, _ = read_hostnames_from_file(FINAL_HOSTNAME_FN)
     print(f'count of final hostnames: {len(final_hostnames):,}')
@@ -108,7 +112,9 @@ def analyze_overlap(cisco_hostnames):
 
 def main():
     """Main function"""
-    cisco_hostnames = get_cisco_umbrella()
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--refresh', action='store_true', help='Download even if the cache is fresh')
+    cisco_hostnames = get_cisco_umbrella(parser.parse_args().refresh)
     filter_umbrella_hostnames(cisco_hostnames)
     analyze_overlap(cisco_hostnames)
 

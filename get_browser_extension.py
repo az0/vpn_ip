@@ -131,6 +131,8 @@ def main():
             with zipfile.ZipFile(xpi_path, 'r') as z:
                 z.extract("manifest.json", path=tmpdir)
             hosts = parse_connect_src_hosts(manifest_path)
+            if not hosts:
+                raise ValueError("No usable connect-src hosts in Browsec manifest")
             results = batch_whois(hosts)
             print_whois_comparison(results)
             # match *.vpnexample.com
@@ -179,5 +181,4 @@ Name Server: NS-922.AWSDNS-51.NET
 
 
 if __name__ == "__main__":
-    unittest.main(exit=False, verbosity=2)
     main()
