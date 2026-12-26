@@ -9,7 +9,7 @@ import tempfile
 
 import requests
 
-from common import clean_line, warn
+from common import clean_line, excessive_drop, warn
 
 BASE_URL = 'https://az0-vpnip-public.oooninja.com'
 DATA = Path('data')
@@ -18,7 +18,6 @@ COLLECTORS = ('get_addresses_via_api.py', 'get_browsec_github.py',
               'get_browser_extension.py', 'get_pia.py', 'get_cisco_umbrella.py')
 # Approximate December 2026 counts for a clean checkout during an R2 outage.
 FALLBACK_COUNTS = {'hostname.txt': 24000, 'ip.txt': 14000, 'adguard.txt': 580}
-MAX_DROP_PERCENT = 25
 
 
 def entry_count(path):
@@ -30,7 +29,7 @@ def entry_count(path):
 def check_size(path, previous):
     count = entry_count(path)
     print(f'{path.name} has {count:,} entries, previously {previous:,}')
-    if not count or count * 100 < previous * (100 - MAX_DROP_PERCENT):
+    if excessive_drop(count, previous):
         raise ValueError(f'{path.name} dropped from {previous:,} to {count:,} entries')
 
 

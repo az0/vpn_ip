@@ -14,6 +14,12 @@
     },
     "hoxx": {
         "brand": "Hoxx",
+        "expiration": {
+            "days": 7,
+            "brand_heading": "Hoxx VPN",
+            "label_lengths": [4, 5],
+            "permanent_label": "(?:account|www)[0-9]*"
+        },
         "urls": [
             "https://tierbase3.fra1.cdn.digitaloceanspaces.com/tiershx.json",
             "https://tierbase4.s3.amazonaws.com/tiershx.json",
@@ -45,6 +51,12 @@
     },
     "setupvpn": {
         "brand": "SetupVPN",
+        "expiration": {
+            "days": 7,
+            "brand_heading": "SetupVPN",
+            "label_lengths": [4, 5],
+            "permanent_label": "(?:user|www)[0-9]*"
+        },
         "urls": [
             "https://tierbase3.fra1.cdn.digitaloceanspaces.com/tierssv.json",
             "https://tierbase4.s3.amazonaws.com/tierssv.json",

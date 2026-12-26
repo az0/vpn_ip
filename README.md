@@ -54,6 +54,27 @@ copies if downloads fail. On a clean checkout during an outage, the
 fallback counts in `update.py` provide a baseline. Review the counts and
 source changes before adjusting the threshold for an intentional reduction.
 
+### Rotating Hoxx and SetupVPN hostnames
+
+The API collector tracks absence from upstream independently of DNS.
+In `data/input/hostname_ip/hoxx_api.txt` and `setupvpn_api.txt`, a comment
+such as `# missing_since=2026-12-01` marks the first UTC date a rotating
+hostname was missing. A complete refresh on or after December 8 can remove
+it. Seeing it again clears the comment. A failed or incomplete mirror
+prevents new missing dates and removals for that provider during that run.
+
+Each provider's `expiration` settings in `data/get_addresses_via_api.json`
+specify the retention period, label lengths, and permanent label pattern.
+Only four- or five-character alphanumeric labels directly under a domain
+listed as `||domain^` in the provider's section of
+`data/input/hostname_only/misc.txt` qualify. Numbered account, user, and
+www labels are protected according to the provider's pattern.
+
+GitHub Actions commits the dates with the inputs. If expiration would
+shrink an input by more than 25%, the collector warns and keeps the dated
+entries for review while still accepting new observations. Review the
+first large cleanup separately before removing those entries.
+
 ## Related
 
 * [X4BNet/lists_vpn](https://github.com/X4BNet/lists_vpn): IP addresses of VPN networks

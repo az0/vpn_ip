@@ -33,6 +33,13 @@ import unittest
 # third-party imports
 from tqdm import tqdm
 
+MAX_DROP_PERCENT = 25
+
+
+def excessive_drop(count, previous):
+    """Reject empty lists and unexpectedly large reductions."""
+    return not count or count * 100 < previous * (100 - MAX_DROP_PERCENT)
+
 
 def warn(message):
     """Show nonfatal update failures in the log and GitHub Actions annotations."""

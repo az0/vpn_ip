@@ -1,6 +1,8 @@
 """Offline tests for feed failures, staged replacements, and the publication guard."""
 
 from contextlib import chdir
+from datetime import date, timedelta
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -11,11 +13,109 @@ import zipfile
 
 import requests
 
-from common import warn
+from common import read_hostnames_from_file, warn
 import get_addresses_via_api as api
 import get_cisco_umbrella
 import get_pia
 import update
+
+
+class TestHostnameExpiration(unittest.TestCase):
+    def setUp(self):
+        self.services = json.loads(Path(api.JSON_CONFIG_FN).read_text(encoding='utf-8'))
+        root = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(chdir(root))
+        self.enterContext(patch.dict(os.environ, GITHUB_ACTIONS=''))
+        Path(api.MISC_FN).parent.mkdir(parents=True)
+        Path(api.MISC_FN).write_text(
+            '# Brand: Hoxx VPN\n||example.org^\n# Brand: SetupVPN\n||setupvpn.com^\n')
+        Path(api.HOSTNAME_IP_ROOT).mkdir()
+        Path(api.IP_ROOT).mkdir()
+        self.hosts = Path(api.HOSTNAME_IP_ROOT) / 'hoxx_api.txt'
+        self.get = self.enterContext(patch('requests.get'))
+        self.today = date(2026, 12, 1)
+
+    def refresh(self, day, *responses, code='hoxx'):
+        service = self.services[code]
+        service['urls'] = [f'mirror{i}' for i in range(len(responses))]
+        self.get.return_value.json.side_effect = responses
+        return api.process_service(code, service, today=self.today + timedelta(days=day))
+
+    @staticmethod
+    def inventory(*hosts):
+        return {'data': {'uibase': ['https://account1.example.org'],
+                         'mainbase': ['https://api.example.org', *hosts],
+                         'tierbase': ['https://cdn.example.org']}}
+
+    def test_missing_since_lifecycle(self):
+        self.hosts.write_text('abcd.example.org\nz1234.example.org\n')
+        self.refresh(0, self.inventory())
+        initial = self.hosts.read_text()
+        self.assertEqual(initial.count('# missing_since=2026-12-01'), 2)
+        # Sorting and list generation must only see the hostname.
+        hosts, patterns = read_hostnames_from_file(str(self.hosts))
+        self.assertIn('abcd.example.org', hosts)
+        self.assertFalse(patterns)
+        self.refresh(6, self.inventory())
+        self.assertEqual(self.hosts.read_text(), initial)
+        self.refresh(7, self.inventory(), self.inventory('ABCD.example.org'))
+        self.assertNotIn('z1234.example.org', self.hosts.read_text())
+        self.assertIn('abcd.example.org\n', self.hosts.read_text())
+        self.assertNotIn('missing_since', self.hosts.read_text())
+        self.refresh(8, self.inventory())
+        self.assertIn('abcd.example.org # missing_since=2026-12-09', self.hosts.read_text())
+
+    def test_partial_refresh_can_confirm_presence_but_not_absence(self):
+        original = ('abcd.example.org # missing_since=2026-11-01\n'
+                    'efgh.example.org # missing_since=2026-11-01\nijkl.example.org\n')
+        self.hosts.write_text(original)
+        self.assertFalse(self.refresh(0, requests.Timeout(), {}))
+        self.assertEqual(self.hosts.read_text(), original)
+        for failure in (requests.Timeout(), {}, {'data': {'uibase': ['api.example.org']}}):
+            with self.subTest(failure=failure):
+                self.hosts.write_text(original)
+                self.assertTrue(self.refresh(0, self.inventory('efgh.example.org'), failure))
+                text = self.hosts.read_text()
+                self.assertIn('abcd.example.org # missing_since=2026-11-01', text)
+                self.assertIn('efgh.example.org\n', text)
+                self.assertIn('ijkl.example.org\n', text)
+        self.hosts.write_text(original)
+        self.refresh(0, {'data': {'mainbase': ['abcd.example.org']}})
+        self.assertIn('abcd.example.org\n', self.hosts.read_text())
+        self.assertIn('efgh.example.org # missing_since=2026-11-01', self.hosts.read_text())
+
+    def test_invalid_date_starts_new_grace_period(self):
+        self.hosts.write_text('abcd.example.org # missing_since=unknown\n')
+        with patch.object(api, 'warn') as warning:
+            self.refresh(0, self.inventory())
+        warning.assert_called_once()
+        self.assertIn('abcd.example.org # missing_since=2026-12-01', self.hosts.read_text())
+
+    def test_rotation_scope(self):
+        permanent = ['www2.example.org', 'abc.example.org', 'abcdef.example.org',
+                     'abcd.other.example.org', 'abcd.setupvpn.com', 'a-b1.example.org']
+        self.hosts.write_text('\n'.join(permanent))
+        self.refresh(0, self.inventory())
+        self.assertTrue(set(permanent).issubset(self.hosts.read_text().splitlines()))
+        setup = self.hosts.with_name('setupvpn_api.txt')
+        setup.write_text('user1.setupvpn.com\nabcd.setupvpn.com\n')
+        self.refresh(0, self.inventory(), code='setupvpn')
+        self.assertIn('user1.setupvpn.com\n', setup.read_text())
+        self.assertIn('abcd.setupvpn.com # missing_since=2026-12-01', setup.read_text())
+
+    def test_large_expiration_preserves_dates_and_new_observations(self):
+        self.hosts.write_text(''.join(f'abc{i}.example.org # missing_since=2026-11-01\n' for i in range(8)))
+        with patch.object(api, 'warn') as warning:
+            self.refresh(0, self.inventory('fresh.example.org'))
+        self.assertIn('deferring 8 expirations', warning.call_args.args[0])
+        self.assertEqual(self.hosts.read_text().count('missing_since=2026-11-01'), 8)
+        self.assertIn('fresh.example.org\n', self.hosts.read_text())
+
+    def test_unconfigured_provider_keeps_prior_hosts(self):
+        hosts = self.hosts.with_name('windscribe_api.txt')
+        hosts.write_text('abcd.example.org\n')
+        self.refresh(0, {'hostname': 'new.example.org', 'ip': '192.0.2.1'}, code='windscribe')
+        self.assertEqual(hosts.read_text().splitlines()[1:], ['abcd.example.org', 'new.example.org'])
 
 
 class TestUpdate(unittest.TestCase):
