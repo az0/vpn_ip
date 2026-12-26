@@ -223,7 +223,7 @@ class TestPrepareFinalLists(unittest.TestCase):
         hostname_ip = ['vpn.example.com', 'server.example.net']
 
         resolver_cache = {
-            'www.example.com': {'ips': ['1.1.1.1'], 'error': None},
+            'www.example.com': {'ips': ['9.8.7.6'], 'error': None},
             'mail.example.org': {'ips': ['2.2.2.2'], 'error': None},
             'vpn.example.com': {'ips': ['3.3.3.3'], 'error': None},
             'server.example.net': {'ips': ['4.4.4.4'], 'error': None},
@@ -245,6 +245,22 @@ class TestPrepareFinalLists(unittest.TestCase):
         self.assertEqual(set(ip_to_root_domains.keys()), expected_ips)
         self.assertEqual(ip_to_root_domains['3.3.3.3'], {'example.com'})
         self.assertEqual(ip_to_root_domains['4.4.4.4'], {'example.net'})
+
+    def test_exact_ip_sources(self):
+        """An explicit IP source wins for duplicates, even when another host shares its IP."""
+        cache = {
+            'vpn.example.org': {'ips': ['9.8.7.6'], 'error': None},
+            'other.example.net': {'ips': ['9.8.7.6'], 'error': None},
+            'api.example.net': {'ips': ['5.6.7.8'], 'error': None},
+        }
+        hosts, ips = resolve_and_filter_hostnames(
+            list(cache), ['vpn.example.org', 'api.example.net'], self.allowlist,
+            resolver_cache=cache)
+        self.assertEqual(hosts, set(cache))
+        self.assertEqual(ips, {'9.8.7.6': {'example.org'}, '5.6.7.8': {'example.net'}})
+        hosts, ips = resolve_and_filter_hostnames(list(cache), [], self.allowlist, resolver_cache=cache)
+        self.assertEqual(hosts, set(cache))
+        self.assertEqual(ips, {})
 
     def test_resolve_and_filter_hostnames_excludes_ips_of_allowlisted_hostnames(self):
         """IPs of allowlisted hostnames (from allowlist_hostname_ip.txt) must be excluded.
@@ -347,11 +363,13 @@ def resolve_hosts(input_fqdns: list,
                   update_cache=False,
                   max_concurrency: int = DEFAULT_MAX_CONCURRENCY,
                   concurrency_mode: str = 'global',
-                  per_server_concurrency: int | None = None) -> dict:
+                  per_server_concurrency: int | None = None,
+                  ip_hostnames: set[str] | None = None) -> tuple:
     """Resolve FQDNs to IP addresses using new async resolver
 
     Args:
         input_fqdns: list of hostnames to resolve
+        ip_hostnames: exact hostnames eligible to contribute IPs (None means all)
         min_resolved_host_count: minimum number of hosts that must resolve
         allowlist: instance of Allowlist
         resolver_cache: dict mapping hostname to result dict (new format)
@@ -403,8 +421,6 @@ def resolve_hosts(input_fqdns: list,
 
     # Process results
     for fqdn, result in all_results.items():
-        root_domain = get_root_domain(fqdn)
-
         # Check for errors
         if result['error'] is not None:
             unresolvable_hosts.append(result['error'])
@@ -417,6 +433,8 @@ def resolve_hosts(input_fqdns: list,
             unresolvable_hosts.append('no_ip')
             continue
 
+        # Decide eligibility before collapsing hostnames to root domains.
+        root_domain = get_root_domain(fqdn) if ip_hostnames is None or fqdn in ip_hostnames else None
         for ip_addr in sorted(ip_addresses):
             if allowlist.check_ip_in_ranges(ip_addr):
                 logging.debug("%s IP %s is in allowlist", fqdn, ip_addr)
@@ -429,16 +447,16 @@ def resolve_hosts(input_fqdns: list,
                 continue
             # logging.debug("%s -> %s (valid)", fqdn, ip_addr)
             valid_fqdns.add(fqdn)
-            ip_to_root_domains[ip_addr].add(root_domain)
+            if root_domain is not None:
+                ip_to_root_domains[ip_addr].add(root_domain)
 
     # Log statistics
     logging.info('resolve_hosts() stats')
     unique_host_count = len(input_fqdns)
     logging.info('* count of input FQDNs: %s', f'{unique_host_count:,}')
     logging.info('* count of unique, valid IPs resolved: %s', f'{len(ip_to_root_domains):,}')
-    resolvable_host_names = set([hostname for hostnames in ip_to_root_domains.values() for hostname in hostnames])
-    resolved_host_count = len(resolvable_host_names)
-    logging.info('* count of unique hostnames (without subdomains): %s', f'{resolved_host_count:,}')
+    resolved_host_count = len(valid_fqdns)
+    logging.info('* count of valid hostnames: %s', f'{resolved_host_count:,}')
     # Count unresolvable hosts by reason
     unresolvable_counts = {}
     for reason in unresolvable_hosts:
@@ -529,40 +547,23 @@ def resolve_and_filter_hostnames(hostname_only_list: list, hostname_ip_list: lis
         - valid_fqdns: Set of all valid FQDNs from both lists
         - ip_to_root_domains: Dict mapping IPs to root domains, only from hostname_ip_list
     """
-    # Combine both input sets for single resolution call
-    hostname_ip_list = [host for host in hostname_ip_list
-                        if not allowlist.check_hostname_in_allowlist(host)]
-    combined_hostnames = list(set(hostname_ip_list) | {
+    # An explicit hostname_ip entry still counts if the same name occurs in both lists.
+    ip_hostnames = {host for host in hostname_ip_list
+                    if not allowlist.check_hostname_in_allowlist(host)}
+    combined_hostnames = list(ip_hostnames | {
         host for host in hostname_only_list if not allowlist.check_hostname_in_allowlist(host)})
     if not combined_hostnames:
         return set(), {}
 
-    # Track which FQDNs came from hostname_ip_list for filtering
-    # Convert to root domains for proper comparison
-    hostname_ip_roots = set()
-    for fqdn in hostname_ip_list:
-        root_domain = get_root_domain(fqdn)
-        hostname_ip_roots.add(root_domain)
-
     print('Resolving all hostnames...', flush=True)
     logging.info('Resolver config: mode=%s, total=%s, per_server=%s',
                  concurrency_mode, max_concurrency, per_server_concurrency)
-    (valid_fqdns, all_ip_to_root_domains) = resolve_hosts(
-        combined_hostnames, 0,
+    return resolve_hosts(
+        combined_hostnames, 0, ip_hostnames=ip_hostnames,
         allowlist=allowlist,
         resolver_cache=resolver_cache,
         update_cache=update_cache, max_concurrency=max_concurrency,
         concurrency_mode=concurrency_mode, per_server_concurrency=per_server_concurrency)
-
-    # Filter ip_to_root_domains to only include IPs from hostnames that were in hostname_ip_list
-    # and exclude any IPs that are associated with allowlisted hostnames (hostname+IP allowlist)
-    ip_to_root_domains = collections.defaultdict(set)
-    for ip, root_domains in all_ip_to_root_domains.items():
-        matching_domains = root_domains & hostname_ip_roots
-        if matching_domains:
-            ip_to_root_domains[ip] = matching_domains
-
-    return (valid_fqdns, ip_to_root_domains)
 
 
 def write_ips(ip_to_root_domains: dict, ips_only: dict, final_ip_fn: str = FINAL_IP_FN) -> None:
