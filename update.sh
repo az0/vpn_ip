@@ -12,7 +12,7 @@ if [ -n "${GITHUB_ACTIONS}" ]; then
 fi
 
 echo "$(date): Running tests"
-python3 -W error -m unittest -v common get_browser_extension prepare_final_lists resolver
+python3 -W error -m unittest -v common get_browsec_github get_browser_extension prepare_final_lists resolver
 
 # Execute all the steps in the scheduled GitHub action to
 # update this repository
