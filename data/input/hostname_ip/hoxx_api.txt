@@ -1342,15 +1342,15 @@ pkcw.sciences.run # missing_since=2026-12-27
 vsxm.sciences.run # missing_since=2026-12-27
 4db6.stopped.site # missing_since=2026-12-27
 bwxm.stopped.site # missing_since=2026-12-31
-eggx.stopped.site
+eggx.stopped.site # missing_since=2027-01-01
 fhhb.stopped.site # missing_since=2026-12-28
-isr6.stopped.site # missing_since=2026-12-31
+isr6.stopped.site
 nvne.stopped.site # missing_since=2026-12-30
 nytw.stopped.site # missing_since=2026-12-31
 okog.stopped.site # missing_since=2026-12-31
 pkcw.stopped.site
 vsxm.stopped.site # missing_since=2027-01-01
-vw6l.stopped.site # missing_since=2026-12-29
+vw6l.stopped.site
 01cfp.annual2025.uk # missing_since=2026-12-27
 02yli.annual2025.uk # missing_since=2026-12-27
 03jp0.annual2025.uk # missing_since=2026-12-27
@@ -7365,6 +7365,8 @@ pkcw.shaft.world # missing_since=2026-12-27
 vsxm.shaft.world # missing_since=2026-12-27
 vw6l.shaft.world # missing_since=2026-12-27
 bwxm.ellis-songs.xyz
+eggx.ellis-songs.xyz
+fhhb.ellis-songs.xyz
 isr6.ellis-songs.xyz
 nvne.ellis-songs.xyz
 nytw.ellis-songs.xyz
